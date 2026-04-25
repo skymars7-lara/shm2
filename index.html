@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>드론 파일럿 시뮬레이터</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Pretendard', sans-serif; background-color: #000; }
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        .interactive { pointer-events: auto; }
+        #crosshair { 
+            position: absolute; top: 50%; left: 50%; 
+            transform: translate(-50%, -50%); 
+            width: 20px; height: 20px; 
+            border: 2px solid rgba(0, 255, 0, 0.5); 
+            border-radius: 50%;
+        }
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+    <!-- 초기 드론 선택 화면 -->
+    <div id="start-screen" class="absolute inset-0 flex flex-col items-center justify-center bg-slate-900 z-50 text-white">
+        <h1 class="text-4xl font-bold mb-8">드론 기종 선택</h1>
+        <div class="flex gap-8 mb-12">
+            <div class="drone-option p-4 border-2 border-slate-700 rounded-xl cursor-pointer hover:border-blue-500 transition interactive" onclick="startGame('standard')">
+                <div class="w-32 h-20 bg-blue-500 rounded-lg mb-4 flex items-center justify-center">Standard</div>
+                <p class="text-center">기본형 (안정적)</p>
+            </div>
+            <div class="drone-option p-4 border-2 border-slate-700 rounded-xl cursor-pointer hover:border-red-500 transition interactive" onclick="startGame('racer')">
+                <div class="w-32 h-20 bg-red-500 rounded-lg mb-4 flex items-center justify-center">Racer</div>
+                <p class="text-center">레이싱 (빠름)</p>
+            </div>
+            <div class="drone-option p-4 border-2 border-slate-700 rounded-xl cursor-pointer hover:border-yellow-500 transition interactive" onclick="startGame('heavy')">
+                <div class="w-32 h-20 bg-yellow-600 rounded-lg mb-4 flex items-center justify-center">Heavy</div>
+                <p class="text-center">대형 (둔중함)</p>
+            </div>
+        </div>
+        <div class="text-slate-400 text-sm">
+            조종법: 방향키(이동), Space(상승), Shift(하강), B(비상정지/리셋)
+        </div>
+    </div>
+
+    <div id="ui-layer">
+        <!-- 상단 상태바 -->
+        <div class="flex justify-between p-6">
+            <div class="bg-black/50 p-4 rounded-lg text-white backdrop-blur-md border border-white/20">
+                <div class="text-xs text-blue-400 font-bold uppercase">Status</div>
+                <div id="drone-status" class="text-xl font-mono">READY</div>
+            </div>
+            <div class="bg-black/50 p-4 rounded-lg text-white backdrop-blur-md border border-white/20 text-right">
+                <div class="text-xs text-green-400 font-bold uppercase">Level</div>
+                <div id="level-display" class="text-2xl font-mono">1</div>
+            </div>
+        </div>
+
+        <!-- 중앙 크로스헤어 -->
+        <div id="crosshair"></div>
+
+        <!-- 하단 계기판 -->
+        <div class="absolute bottom-6 left-1/2 -translate-x-1/2 flex gap-4">
+            <div class="bg-black/50 p-3 rounded-lg text-white w-32 border border-white/10">
+                <div class="text-[10px] text-slate-400">ALTITUDE</div>
+                <div id="alt-val" class="text-lg font-mono">0.0m</div>
+            </div>
+            <div class="bg-black/50 p-3 rounded-lg text-white w-32 border border-white/10">
+                <div class="text-[10px] text-slate-400">SPEED</div>
+                <div id="speed-val" class="text-lg font-mono">0km/h</div>
+            </div>
+        </div>
+
+        <!-- 게임 오버 / 클리어 메시지 -->
+        <div id="msg-overlay" class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center hidden">
+            <h2 id="msg-title" class="text-6xl font-black text-white mb-4">CRASHED!</h2>
+            <button class="bg-white text-black px-8 py-3 rounded-full font-bold hover:bg-slate-200 transition interactive" onclick="location.reload()">다시 시작</button>
+        </div>
+    </div>
+
+    <script>
+        let scene, camera, renderer, drone;
+        let obstacles = [];
+        let rings = [];
+        let gameState = 'waiting';
+        let level = 1;
+        let velocity = new THREE.Vector3();
+        let rotationTarget = { x: 0, z: 0 };
+        
+        const keys = {};
+        document.addEventListener('keydown', e => keys[e.code] = true);
+        document.addEventListener('keyup', e => keys[e.code] = false);
+
+        function initScene() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x0a0a1a);
+            scene.fog = new THREE.FogExp2(0x0a0a1a, 0.015);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.body.appendChild(renderer.domElement);
+
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+            scene.add(ambientLight);
+
+            const sun = new THREE.DirectionalLight(0x4444ff, 1);
+            sun.position.set(10, 20, 10);
+            scene.add(sun);
+
+            // 바닥 그리드
+            const grid = new THREE.GridHelper(1000, 100, 0x4444ff, 0x222244);
+            scene.add(grid);
+        }
+
+        function createDrone(type) {
+            const group = new THREE.Group();
+            
+            // 본체
+            const bodyGeo = new THREE.BoxGeometry(0.6, 0.15, 0.6);
+            let color = 0x3b82f6;
+            if (type === 'racer') color = 0xef4444;
+            if (type === 'heavy') color = 0xeab308;
+            
+            const bodyMat = new THREE.MeshStandardMaterial({ color: color });
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            group.add(body);
+
+            // 모터/암 (4개)
+            const armGeo = new THREE.BoxGeometry(1, 0.05, 0.05);
+            const arm1 = new THREE.Mesh(armGeo, bodyMat);
+            arm1.rotation.y = Math.PI / 4;
+            group.add(arm1);
+            const arm2 = new THREE.Mesh(armGeo, bodyMat);
+            arm2.rotation.y = -Math.PI / 4;
+            group.add(arm2);
+
+            // 프로펠러 (단순화)
+            const propGeo = new THREE.CylinderGeometry(0.25, 0.25, 0.02, 8);
+            const propMat = new THREE.MeshStandardMaterial({ color: 0x000000, transparent: true, opacity: 0.5 });
+            
+            const props = [];
+            const pos = [[0.35, 0.35], [0.35, -0.35], [-0.35, 0.35], [-0.35, -0.35]];
+            pos.forEach(p => {
+                const prop = new THREE.Mesh(propGeo, propMat);
+                prop.position.set(p[0], 0.1, p[1]);
+                group.add(prop);
+                props.push(prop);
+            });
+
+            group.userData = { props, type };
+            return group;
+        }
+
+        function createLevel(lvl) {
+            // 이전 레벨 제거
+            obstacles.forEach(o => scene.remove(o));
+            rings.forEach(r => scene.remove(r));
+            obstacles = [];
+            rings = [];
+
+            // 통과해야 할 링 생성 (목표 지점)
+            for(let i = 1; i <= 5; i++) {
+                const ringGeo = new THREE.TorusGeometry(2, 0.1, 16, 32);
+                const ringMat = new THREE.MeshBasicMaterial({ color: 0x00ff00 });
+                const ring = new THREE.Mesh(ringGeo, ringMat);
+                ring.position.set(0, 5 + Math.sin(i) * 2, -i * 25);
+                scene.add(ring);
+                rings.push(ring);
+            }
+
+            // 장애물 (기둥) 생성
+            const obstacleCount = 20 + (lvl * 10);
+            for(let i = 0; i < obstacleCount; i++) {
+                const h = 5 + Math.random() * 20;
+                const obsGeo = new THREE.BoxGeometry(2, h, 2);
+                const obsMat = new THREE.MeshStandardMaterial({ color: 0x333344 });
+                const obs = new THREE.Mesh(obsGeo, obsMat);
+                obs.position.set(
+                    (Math.random() - 0.5) * 60,
+                    h/2,
+                    -Math.random() * 150
+                );
+                scene.add(obs);
+                obstacles.push(obs);
+            }
+        }
+
+        function startGame(type) {
+            document.getElementById('start-screen').style.display = 'none';
+            gameState = 'playing';
+            
+            initScene();
+            drone = createDrone(type);
+            drone.position.y = 2;
+            scene.add(drone);
+            
+            createLevel(level);
+            animate();
+        }
+
+        function updatePhysics() {
+            if (gameState !== 'playing') return;
+
+            const accel = 0.015;
+            const drag = 0.96;
+            
+            // 회전/기울기 효과
+            rotationTarget.x = 0;
+            rotationTarget.z = 0;
+
+            // 키보드 조작 (사용자 로직 반영)
+            if (keys['ArrowUp']) {
+                velocity.z -= accel;
+                rotationTarget.x = -0.2;
+            }
+            if (keys['ArrowDown']) {
+                velocity.z += accel;
+                rotationTarget.x = 0.2;
+            }
+            if (keys['ArrowLeft']) {
+                velocity.x -= accel;
+                rotationTarget.z = 0.2;
+            }
+            if (keys['ArrowRight']) {
+                velocity.x += accel;
+                rotationTarget.z = -0.2;
+            }
+            if (keys['Space']) {
+                velocity.y += accel;
+            }
+            if (keys['ShiftLeft'] || keys['ShiftRight']) {
+                velocity.y -= accel;
+            }
+
+            // 관성 및 드래그
+            velocity.multiplyScalar(drag);
+            drone.position.add(velocity);
+
+            // 기울기 애니메이션
+            drone.rotation.x = THREE.MathUtils.lerp(drone.rotation.x, rotationTarget.x, 0.1);
+            drone.rotation.z = THREE.MathUtils.lerp(drone.rotation.z, rotationTarget.z, 0.1);
+
+            // 프로펠러 회전
+            drone.userData.props.forEach(p => p.rotation.y += 0.5);
+
+            // 바닥 충돌
+            if (drone.position.y < 0.1) {
+                drone.position.y = 0.1;
+                velocity.y = 0;
+            }
+
+            // 카메라 추적
+            const camOffset = new THREE.Vector3(0, 1.5, 4);
+            camera.position.lerp(drone.position.clone().add(camOffset), 0.1);
+            camera.lookAt(drone.position.x, drone.position.y, drone.position.z - 5);
+
+            // 충돌 체크
+            checkCollisions();
+            
+            // UI 업데이트
+            document.getElementById('alt-val').innerText = `${drone.position.y.toFixed(1)}m`;
+            document.getElementById('speed-val').innerText = `${(velocity.length() * 100).toFixed(0)}km/h`;
+            document.getElementById('drone-status').innerText = velocity.length() > 0.01 ? "FLYING" : "HOVERING";
+        }
+
+        function checkCollisions() {
+            const droneBox = new THREE.Box3().setFromObject(drone);
+
+            // 장애물 충돌
+            for(let obs of obstacles) {
+                const obsBox = new THREE.Box3().setFromObject(obs);
+                if (droneBox.intersectsBox(obsBox)) {
+                    gameOver();
+                    return;
+                }
+            }
+
+            // 링 통과 체크
+            for(let i = rings.length - 1; i >= 0; i--) {
+                const ring = rings[i];
+                if (drone.position.distanceTo(ring.position) < 2.5) {
+                    scene.remove(ring);
+                    rings.splice(i, 1);
+                    if (rings.length === 0) nextLevel();
+                }
+            }
+        }
+
+        function nextLevel() {
+            level++;
+            document.getElementById('level-display').innerText = level;
+            createLevel(level);
+            // 드론 위치 초기화는 하지 않고 계속 진행
+        }
+
+        function gameOver() {
+            gameState = 'over';
+            document.getElementById('msg-overlay').classList.remove('hidden');
+            document.getElementById('crosshair').style.borderColor = 'red';
+        }
+
+        function animate() {
+            if (gameState === 'over') return;
+            requestAnimationFrame(animate);
+            updatePhysics();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            if (!camera) return;
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
